@@ -10,6 +10,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sqlite3
@@ -55,7 +56,10 @@ class BacktestRequest:
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Backtest buy-and-hold, open-to-close, and overnight stock strategies."
+    description=(
+        "Backtest buy-and-hold, open-to-close, close-to-next-open, and "
+        "T+1-compatible open-to-next-close stock strategies."
+    )
     )
     parser.add_argument("tickers", nargs="+", help="One or more ticker symbols, such as NVDA MU AAPL")
     parser.add_argument(
@@ -88,6 +92,11 @@ def parse_arguments() -> argparse.Namespace:
         help="Ignore workbook freshness and refresh market data before rebuilding",
     )
     parser.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="Rebuild the workbook from cached prices without reusing its existing file",
+    )
+    parser.add_argument(
         "--offline",
         action="store_true",
         help="Never access the network; reuse the workbook or cached prices",
@@ -112,12 +121,26 @@ def normalize_ticker(raw_ticker: str) -> str:
     return ticker
 
 
-def latest_completed_market_cutoff() -> date:
-    """Avoid treating today's still-open daily bar as a completed session."""
-    now_market = datetime.now(MARKET_TIMEZONE)
+def latest_completed_market_cutoff(now_market: datetime | None = None) -> date:
+    """Return the latest completed weekday in the market timezone.
+
+    This deliberately handles weekends without introducing a separate exchange
+    calendar dependency. Yahoo's returned bars remain the source of truth for
+    exchange holidays.
+    """
+    if now_market is None:
+        now_market = datetime.now(MARKET_TIMEZONE)
+    elif now_market.tzinfo is None:
+        raise ValueError("now_market must include timezone information")
+    else:
+        now_market = now_market.astimezone(MARKET_TIMEZONE)
+
+    cutoff = now_market.date()
     if now_market.weekday() < 5 and now_market.time() < MARKET_CLOSE_BUFFER:
-        return now_market.date() - timedelta(days=1)
-    return now_market.date()
+        cutoff -= timedelta(days=1)
+    while cutoff.weekday() >= 5:
+        cutoff -= timedelta(days=1)
+    return cutoff
 
 
 def investment_slug(investment: float) -> str:
@@ -132,7 +155,11 @@ def safe_identifier(value: str) -> str:
 
 def workbook_path(output_dir: Path, ticker: str, years: int, investment: float) -> Path:
     ticker_slug = safe_identifier(ticker)
-    return output_dir / f"{ticker_slug}_{years}y_{investment_slug(investment)}_strategy.xlsx"
+    request_identity = f"{ticker}|{years}|{investment:.8f}"
+    fingerprint = hashlib.sha256(request_identity.encode("utf-8")).hexdigest()[:10]
+    return output_dir / (
+        f"{ticker_slug}_{years}y_{investment_slug(investment)}_{fingerprint}_strategy.xlsx"
+    )
 
 
 def utc_now() -> datetime:
@@ -433,6 +460,11 @@ def calculate_strategies(history: pd.DataFrame, investment: float) -> pd.DataFra
     results["Close to Next Open Return"] = (
         results["Adj Open"].div(results["Adj Close"].shift(1)).sub(1)
     )
+    open_to_next_close = results["Adj Close"].shift(-1).div(results["Adj Open"]).sub(1)
+    entry_days = pd.Series(range(len(results)), index=results.index).mod(2).eq(0)
+    results["Open to Next Close Return"] = open_to_next_close.where(
+        entry_days & open_to_next_close.notna()
+    )
 
     shares = investment / results["Adj Open"].iloc[0]
     results["Buy and Hold Value"] = shares * results["Adj Close"]
@@ -443,6 +475,27 @@ def calculate_strategies(history: pd.DataFrame, investment: float) -> pd.DataFra
         investment
         * results["Close to Next Open Return"].fillna(0).add(1).cumprod()
     )
+
+    # A T+1-compatible all-in strategy cannot open a new position each day
+    # while the previous day's purchase is still held. It therefore makes
+    # non-overlapping two-session trades: buy at an opening, sell at the next
+    # close, then re-enter at the following opening.
+    next_close_values: list[float] = []
+    capital = investment
+    row_number = 0
+    while row_number < len(results):
+        if row_number + 1 >= len(results):
+            next_close_values.append(capital)
+            break
+
+        entry_open = float(results["Adj Open"].iloc[row_number])
+        entry_close = float(results["Adj Close"].iloc[row_number])
+        exit_close = float(results["Adj Close"].iloc[row_number + 1])
+        next_close_values.append(capital * entry_close / entry_open)
+        capital *= exit_close / entry_open
+        next_close_values.append(capital)
+        row_number += 2
+    results["Open to Next Close Value"] = next_close_values
     return results
 
 
@@ -466,6 +519,11 @@ def summarize(results: pd.DataFrame, investment: float) -> list[dict[str, Any]]:
             "Close to Next Open",
             "Close to Next Open Value",
             int(results["Close to Next Open Return"].notna().sum()),
+        ),
+        (
+            "Open to Next Close (T+1)",
+            "Open to Next Close Value",
+            len(results) // 2,
         ),
     ]
 
@@ -555,7 +613,11 @@ def write_workbook(
         ("Trading Days", len(results)),
         ("Data Retrieval", data_source),
         ("Source", f"https://finance.yahoo.com/quote/{request.ticker}/history/"),
-        ("Assumptions", "Fractional shares; full reinvestment; no fees, taxes, spread, or slippage"),
+        (
+            "Assumptions",
+            "Fractional shares; full reinvestment; no fees, taxes, spread, or slippage. "
+            "Open to Next Close uses non-overlapping T+1 trades.",
+        ),
     ]
     for row_number, (label, value) in enumerate(metadata, start=3):
         summary_sheet.cell(row_number, 1, label)
@@ -629,9 +691,15 @@ def write_workbook(
         "Adjusted Open",
         "Open→Close Return",
         "Close→Next Open Return",
+        "Open→Next Close Return",
         "Buy & Hold Value",
         "Open→Close Value",
         "Close→Next Open Value",
+        "Open→Next Close Value",
+        "Buy & Hold Cumulative Return",
+        "Open→Close Cumulative Return",
+        "Close→Next Open Cumulative Return",
+        "Open→Next Close Cumulative Return",
     ]
     daily_sheet.append(daily_headers)
     for timestamp, row in results.iterrows():
@@ -651,9 +719,17 @@ def write_workbook(
                 None
                 if pd.isna(row["Close to Next Open Return"])
                 else float(row["Close to Next Open Return"]),
+                None
+                if pd.isna(row["Open to Next Close Return"])
+                else float(row["Open to Next Close Return"]),
                 float(row["Buy and Hold Value"]),
                 float(row["Open to Close Value"]),
                 float(row["Close to Next Open Value"]),
+                float(row["Open to Next Close Value"]),
+                float(row["Buy and Hold Value"] / request.investment - 1),
+                float(row["Open to Close Value"] / request.investment - 1),
+                float(row["Close to Next Open Value"] / request.investment - 1),
+                float(row["Open to Next Close Value"] / request.investment - 1),
             ]
         )
 
@@ -662,7 +738,6 @@ def write_workbook(
         cell.font = Font(color=white, bold=True)
         cell.alignment = Alignment(horizontal="center", wrap_text=True)
     daily_sheet.freeze_panes = "A2"
-    daily_sheet.auto_filter.ref = daily_sheet.dimensions
     daily_sheet.sheet_view.showGridLines = False
 
     daily_table = Table(
@@ -680,32 +755,38 @@ def write_workbook(
 
     for row in daily_sheet.iter_rows(min_row=2):
         row[0].number_format = "yyyy-mm-dd"
-        for column_index in (1, 2, 3, 4, 5, 9, 12, 13, 14):
+        for column_index in (1, 2, 3, 4, 5, 9, 13, 14, 15):
             row[column_index].number_format = '"$"#,##0.00'
         row[6].number_format = "#,##0"
-        for column_index in (10, 11):
+        for column_index in (10, 11, 12):
+            row[column_index].number_format = "0.00%;[Red](0.00%)"
+        for column_index in (16, 17, 18, 19):
             row[column_index].number_format = "0.00%;[Red](0.00%)"
 
     positive_fill = PatternFill("solid", fgColor="E2F0D9")
     negative_fill = PatternFill("solid", fgColor="FCE4D6")
     last_excel_row = len(results) + 1
     daily_sheet.conditional_formatting.add(
-        f"K2:L{last_excel_row}", CellIsRule(operator="greaterThan", formula=["0"], fill=positive_fill)
+        f"K2:M{last_excel_row}", CellIsRule(operator="greaterThan", formula=["0"], fill=positive_fill)
     )
     daily_sheet.conditional_formatting.add(
-        f"K2:L{last_excel_row}", CellIsRule(operator="lessThan", formula=["0"], fill=negative_fill)
+        f"K2:M{last_excel_row}", CellIsRule(operator="lessThan", formula=["0"], fill=negative_fill)
     )
 
-    widths = [13, 13, 13, 13, 13, 16, 15, 13, 13, 16, 19, 23, 19, 19, 23]
+    widths = [13, 13, 13, 13, 13, 16, 15, 13, 13, 16, 19, 23, 23, 19, 19, 23, 23, 22, 22, 26, 28]
     for column_number, width in enumerate(widths, start=1):
         letter = daily_sheet.cell(1, column_number).column_letter
         daily_sheet.column_dimensions[letter].width = width
     daily_sheet.row_dimensions[1].height = 32
 
     chart = LineChart()
-    chart.title = f"{request.ticker}: Growth of ${request.investment:,.0f}"
-    chart.y_axis.title = "Portfolio Value (USD)"
-    chart.x_axis = DateAxis(crossesAt=0)
+    chart.title = f"{request.ticker}: Cumulative Return on ${request.investment:,.0f}"
+    chart.y_axis.title = "Cumulative Return"
+    chart.y_axis.numFmt = "0%"
+    chart.x_axis = DateAxis()
+    chart.x_axis.axPos = "b"
+    chart.x_axis.crossAx = chart.y_axis.axId
+    chart.y_axis.crossAx = chart.x_axis.axId
     chart.x_axis.title = "Date"
     chart.x_axis.number_format = "mmm-yy"
     chart.x_axis.majorTimeUnit = "days"
@@ -714,8 +795,8 @@ def write_workbook(
     chart.add_data(
         Reference(
             daily_sheet,
-            min_col=13,
-            max_col=15,
+            min_col=18,
+            max_col=21,
             min_row=1,
             max_row=last_excel_row,
         ),
@@ -727,6 +808,7 @@ def write_workbook(
     chart.series[0].tx = SeriesLabel(v="Buy and Hold")
     chart.series[1].tx = SeriesLabel(v="Open to Close")
     chart.series[2].tx = SeriesLabel(v="Close to Next Open")
+    chart.series[3].tx = SeriesLabel(v="Open to Next Close (T+1)")
     summary_sheet.add_chart(chart, "H3")
 
     metadata_rows = {
@@ -824,8 +906,9 @@ def run_backtest(
     cache_hours: float,
     refresh: bool,
     offline: bool,
+    rebuild: bool,
 ) -> Path:
-    if not refresh:
+    if not refresh and not rebuild:
         reusable = reusable_workbook(store, request, cache_hours, offline)
         if reusable:
             path, summary, lookup_source = reusable
@@ -865,6 +948,9 @@ def main() -> int:
     failures = 0
 
     with CacheStore(output_dir) as store:
+        # Keep yfinance's cookie/timezone cache beside the project's own cache.
+        # This avoids failures on systems where the default user cache is not writable.
+        yf.set_tz_cache_location(str(store.cache_dir))
         for raw_ticker in args.tickers:
             try:
                 ticker = normalize_ticker(raw_ticker)
@@ -883,6 +969,7 @@ def main() -> int:
                     cache_hours=args.cache_hours,
                     refresh=args.refresh,
                     offline=args.offline,
+                    rebuild=args.rebuild,
                 )
             except Exception as exc:
                 failures += 1

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="320" viewBox="0 0 700 320" role="img" aria-labelledby="title desc">
+  <title id="title">600396.SS cumulative returns by strategy</title>
+  <desc id="desc">Monthly cumulative returns. The Open to Close line ends at 824.85 percent and Open to Next Close ends at 504.91 percent.</desc>
+  <rect width="700" height="320" fill="white"/>
+  <text x="60" y="25" font-family="Arial, sans-serif" font-size="18" font-weight="600" fill="#172554">600396.SS — cumulative return by strategy</text>
+  <text x="60" y="43" font-family="Arial, sans-serif" font-size="11" fill="#475569">Monthly end points · Aug 2025–Aug 2026</text>
+  <rect x="60" y="60" width="580" height="170" fill="none" stroke="#94a3b8"/>
+  <g stroke="#e2e8f0" stroke-width="1"><line x1="60" y1="60" x2="640" y2="60"/><line x1="60" y1="128" x2="640" y2="128"/><line x1="60" y1="196" x2="640" y2="196"/><line x1="60" y1="230" x2="640" y2="230"/></g>
+  <g font-family="Arial, sans-serif" font-size="11" fill="#475569"><text x="20" y="64">+900%</text><text x="20" y="132">+500%</text><text x="20" y="200">+100%</text><text x="34" y="234">−100%</text><text x="60" y="250">Aug 25</text><text x="285" y="250">Jan 26</text><text x="605" y="250">Aug 26</text></g>
+  <line x1="60" y1="213" x2="640" y2="213" stroke="#64748b" stroke-width="1.3"/>
+  <polyline points="60,214 108,215 157,215 205,216 253,216 302,215 350,212 398,172 447,165 495,133 543,157 592,162 640,157" fill="none" stroke="#2563eb" stroke-width="2.2"/>
+  <polyline points="60,213 108,214 157,213 205,214 253,215 302,214 350,213 398,182 447,166 495,129 543,138 592,105 640,73" fill="none" stroke="#dc2626" stroke-width="2.5"/>
+  <polyline points="60,213 108,214 157,215 205,214 253,215 302,214 350,213 398,209 447,213 495,214 543,217 592,221 640,222" fill="none" stroke="#64748b" stroke-width="2.2"/>
+  <polyline points="60,214 108,214 157,213 205,214 253,215 302,214 350,213 398,182 447,174 495,127 543,144 592,133 640,128" fill="none" stroke="#16a34a" stroke-width="2.5"/>
+  <g font-family="Arial, sans-serif" font-size="11"><line x1="65" y1="280" x2="82" y2="280" stroke="#2563eb" stroke-width="3"/><text x="88" y="284" fill="#172554">Buy &amp; Hold +327.71%</text><line x1="230" y1="280" x2="247" y2="280" stroke="#dc2626" stroke-width="3"/><text x="253" y="284" fill="#172554">Open→Close +824.85%</text><line x1="410" y1="280" x2="427" y2="280" stroke="#64748b" stroke-width="3"/><text x="433" y="284" fill="#172554">Close→Next Open −53.75%</text><line x1="65" y1="302" x2="82" y2="302" stroke="#16a34a" stroke-width="3"/><text x="88" y="306" fill="#172554">Open→Next Close +504.91%</text></g>
+</svg>
